@@ -17,6 +17,8 @@ library(janitor)
 library(ggpubr)
 library(ggforestplot)
 library(lme4)
+library(alakazam)
+library(fgsea)
 
 use_python("/projects/home/nealpsmith/.conda/envs/updated_pegasus/bin/python")
 
@@ -240,5 +242,528 @@ for(lin in names(mtx_list)){
                width = 10, height = 3.8)
 }
 
+
+```
+
+```{r fig_s5g, message = FALSE, warning = FALSE, fig.height = 15, fig.width = 25}
+
+cd4_data <- read.csv("/projects/home/nealpsmith/projects/moon_juliana/data/cd4_updated_obs.csv")
+
+filter_annots <- c("11. doublets", "9. Obp-high : Obp1a, Obp2a")
+cd4_data <- cd4_data %>%
+  dplyr::filter(!updated_annotation %in% filter_annots)
+
+## Okay originally defined expanded clones based on tissue, but want to include all tissues for bars ##
+expanded_cd4_tcrs <- cd4_data %>%
+  dplyr::filter(expanded_t == "True") %>%
+  dplyr::select(TRB_cdr3) %>%
+  distinct() %>%
+  .$TRB_cdr3
+
+tissue_cols <- c("NM" = "#6965a5",
+                "lung" = "#019f73",
+                "Sp" = "#d85f02")
+
+clust_cols = c('1. Th1 : Ifng, Cxcr3' =  '#1f77b4',
+                '2. Naive_Tcm : Ccr7, Sell' = '#ff7f0e',
+                '3. Th2 : Gata3, Il13' = '#279e68',
+                '4. Th2 : Gata3, Cxcr3' = '#d62728',
+                '5. Th1 : Klf2, Itga4' = '#aa40fc',
+                '6. Treg : Foxp3, Il2ra' = '#8c564b',
+                '7. Tfh : Cxcr5, Pdcd1' = '#e377c2',
+                '8. mito high' = '#b5bd61',
+                '9. Obp-high : Obp1a, Obp2a' = '#17becf',
+                '10. Th1 : Klrb1c, Zfp683' = '#aec7e8',
+                '12. ISG : Isg15, Ifit1' = '#ffbb78',
+                '14. proliferating : Mki67, Stmn1' = '#98df8a',
+                '13. Th17 : Rorc, Il17a' = '#ff9896',
+                '11. doublets' = '#c5b0d5')
+
+cd4_expanded_tissue_clust_perc <- cd4_data %>%
+  dplyr::filter(TRB_cdr3 %in% expanded_cd4_tcrs) %>%
+  # dplyr::filter(TRB_cdr3 %in% tet_assignments$TRB_cdr3) %>%
+  group_by(TRB_cdr3, tissue, updated_annotation) %>%
+  summarise(n_cells = n()) %>%
+  ungroup() %>%
+  complete(TRB_cdr3, tissue, updated_annotation, fill = list(n_cells = 0)) %>%
+  group_by(TRB_cdr3, tissue) %>%
+  mutate(total_cells = sum(n_cells)) %>%
+  mutate(percent_cells = n_cells / total_cells * 100) %>%
+  dplyr::filter(!updated_annotation %in% filter_annots)
+
+cd4_expanded_tissue_clust_perc$tissue <- factor(cd4_expanded_tissue_clust_perc$tissue, levels = c("NM", "lung", "Sp"))
+
+prop_df <- cd4_data %>%
+  dplyr::filter(TRB_cdr3 %in% expanded_cd4_tcrs) %>%
+  group_by(TRB_cdr3, tissue) %>%
+  summarise(n_cells = n()) %>%
+  group_by(TRB_cdr3) %>%
+  mutate(total_cells = sum(n_cells)) %>%
+  mutate(percent_cells = n_cells / total_cells * 100)
+prop_df$tissue <- factor(prop_df$tissue,levels = c("NM", "lung", "Sp"))
+
+# Now total clone size
+clone_size_df <- cd4_data %>%
+  dplyr::filter(TRB_cdr3 %in% expanded_cd4_tcrs) %>%
+  group_by(TRB_cdr3) %>%
+  summarise(n_cells = n())
+
+# Set the order
+order <- clone_size_df %>%
+  arrange(desc(n_cells)) %>%
+  .$TRB_cdr3
+clone_size_df$TRB_cdr3 <- factor(clone_size_df$TRB_cdr3, levels = rev(order))
+prop_df$TRB_cdr3 <- factor(prop_df$TRB_cdr3, levels = rev(order))
+
+cd4_expanded_tissue_clust_perc$TRB_cdr3 <- factor(cd4_expanded_tissue_clust_perc$TRB_cdr3, levels = rev(order))
+
+p_prop <- ggplot(prop_df, aes(x = percent_cells, y = TRB_cdr3, fill = tissue)) +
+  geom_bar(stat = "identity", position = "stack") +
+  scale_fill_manual(values = tissue_cols) +
+  xlab("% of clone") +
+  ylab("TCR-beta") +
+  theme_classic(base_size = 20)
+
+p_size <- ggplot(clone_size_df, aes(x = n_cells, y = TRB_cdr3)) +
+  geom_bar(stat = "identity") +
+  theme_classic(base_size = 20) +
+  ylab("") + xlab("Clone size (# cells)") +
+  theme(axis.text.y = element_blank(),
+        axis.text.x = element_text(angle = 45, vjust = 1, hjust = 1),
+        panel.background = element_rect(fill = "transparent", colour = NA),
+        plot.background = element_rect(fill = "transparent", colour = NA))
+
+tissue_plots <- lapply(unique(cd4_expanded_tissue_clust_perc$tissue), function(tis){
+  p <- ggplot(cd4_expanded_tissue_clust_perc %>% dplyr::filter(tissue == tis),
+              aes(x = percent_cells, y = TRB_cdr3, fill = updated_annotation)) +
+    geom_bar(stat = "identity") +
+    scale_fill_manual(values = clust_cols) +
+    # facet_wrap(~tissue) +
+    xlab("% of clone") +
+    ylab("") +
+    ggtitle(tis) +
+    theme_classic(base_size = 20) +
+     theme(axis.text.y = element_blank(),
+           axis.text.x = element_text(angle = 45, vjust = 1, hjust = 1),
+           legend.position = "bottom", legend.title = element_blank(),
+           panel.background = element_rect(fill = "transparent", colour = NA),
+     plot.background = element_rect(fill = "transparent", colour = NA))
+  if (tis != "NM"){
+    p <- p +
+      guides(fill = "none")
+  }
+
+  return(p)
+})
+
+plot_list <- c(list(p_prop), tissue_plots, list(p_size))
+
+ggarrange(plotlist = plot_list, align = "h", legend = "bottom", ncol = 5,
+          common.legend = FALSE, widths = c(0.3, 0.18, 0.18, 0.18, 0.16))
+
+```
+
+
+```{r fig_s5h, message = FALSE, warning = FALSE, fig.height = 15, fig.width = 25}
+
+cd8_data <- read.csv("/projects/home/nealpsmith/projects/moon_juliana/data/cd8_updated_obs.csv")
+cd8_data$updated_annotation <- factor(cd8_data$updated_annotation, levels = mixedsort(unique(cd8_data$updated_annotation)))
+filter_annots <- c("11. doublets", "9. CD8T OBP-high : Obp1a, Obp2a")
+
+cd8_data <- cd8_data %>%
+  dplyr::filter(!updated_annotation %in% filter_annots)
+
+expanded_cd8_tcrs <- cd8_data %>%
+  dplyr::filter(expanded_t == "True") %>%
+  dplyr::select(TRB_cdr3) %>%
+  distinct() %>%
+  .$TRB_cdr3
+
+clust_cols_cd8 <- c('1. Naive : Ccr7, Klf2' =  '#1f77b4',
+                '2. CD8T : Gzmk, Tnfaip3-lo' = '#ff7f0e',
+                '3. CD8T : Gzmk, Tnfaip3-hi' = '#279e68',
+                '4. CD8T : Cd7, Klrg1' = '#d62728',
+                '5. CD8T : Lgals3, Cish' = '#aa40fc',
+                '6. mito high' ='#8c564b',
+                '7. CD8T : Ly6c2, Gzmm' = '#e377c2',
+                '8. ISG : Isg15, Ifit3' = '#b5bd61',
+                '9. OBP-high : Obp1a, Obp2a' = '#17becf',
+                '10. proliferating : Mki67, Stmn1' = '#aec7e8',
+                '11. doublets' = '#ffbb78')
+
+
+
+cd8_expanded_tissue_clust_perc <- cd8_data %>%
+  dplyr::filter(TRB_cdr3 %in% expanded_cd8_tcrs) %>%
+  # dplyr::filter(TRB_cdr3 %in% tet_assignments$TRB_cdr3) %>%
+  group_by(TRB_cdr3, tissue, updated_annotation) %>%
+  summarise(n_cells = n()) %>%
+  ungroup() %>%
+  complete(TRB_cdr3, tissue, updated_annotation, fill = list(n_cells = 0)) %>%
+  group_by(TRB_cdr3, tissue) %>%
+  mutate(total_cells = sum(n_cells)) %>%
+  mutate(percent_cells = n_cells / total_cells * 100) %>%
+  dplyr::filter(!updated_annotation %in% filter_annots)
+
+cd8_expanded_tissue_clust_perc$tissue <- factor(cd8_expanded_tissue_clust_perc$tissue, levels = c("NM", "lung", "Sp"))
+
+# CD8
+prop_df <- cd8_data %>%
+  dplyr::filter(TRB_cdr3 %in% expanded_cd8_tcrs) %>%
+  group_by(TRB_cdr3, tissue) %>%
+  summarise(n_cells = n()) %>%
+  group_by(TRB_cdr3) %>%
+  mutate(total_cells = sum(n_cells)) %>%
+  mutate(percent_cells = n_cells / total_cells * 100)
+prop_df$tissue <- factor(prop_df$tissue,levels = c("NM", "lung", "Sp"))
+
+# Now total clone size
+clone_size_df <- cd8_data %>%
+  dplyr::filter(TRB_cdr3 %in% expanded_cd8_tcrs) %>%
+  group_by(TRB_cdr3) %>%
+  summarise(n_cells = n())
+
+# Set the order
+order <- clone_size_df %>%
+  arrange(desc(n_cells)) %>%
+  .$TRB_cdr3
+clone_size_df$TRB_cdr3 <- factor(clone_size_df$TRB_cdr3, levels = rev(order))
+prop_df$TRB_cdr3 <- factor(prop_df$TRB_cdr3, levels = rev(order))
+cd8_expanded_tissue_clust_perc$TRB_cdr3 <- factor(cd8_expanded_tissue_clust_perc$TRB_cdr3, levels = rev(order))
+
+
+p_prop <- ggplot(prop_df, aes(x = percent_cells, y = TRB_cdr3, fill = tissue)) +
+  geom_bar(stat = "identity", position = "stack") +
+  scale_fill_manual(values = tissue_cols) +
+  xlab("% of clone") +
+  theme_classic(base_size = 20) +
+  theme(panel.background = element_rect(fill = "transparent", colour = NA),
+           plot.background = element_rect(fill = "transparent", colour = NA))
+
+p_size <- ggplot(clone_size_df, aes(x = n_cells, y = TRB_cdr3)) +
+  geom_bar(stat = "identity") +
+  theme_classic(base_size = 20) +
+  ylab("") + xlab("Clone size (# cells)") +
+  theme(axis.text.y = element_blank(),
+        axis.text.x = element_text(angle = 45, vjust = 1, hjust = 1),
+        panel.background = element_rect(fill = "transparent", colour = NA),
+        plot.background = element_rect(fill = "transparent", colour = NA))
+
+tissue_plots <- lapply(unique(cd8_expanded_tissue_clust_perc$tissue), function(tis){
+  p <- ggplot(cd8_expanded_tissue_clust_perc %>% dplyr::filter(tissue == tis),
+              aes(x = percent_cells, y = TRB_cdr3, fill = updated_annotation)) +
+    geom_bar(stat = "identity") +
+    scale_fill_manual(values = clust_cols_cd8) +
+    # facet_wrap(~tissue) +
+    xlab("% of clone") +
+    ylab("") +
+    ggtitle(tis) +
+    theme_classic(base_size = 20) +
+     theme(axis.text.y = element_blank(),
+           axis.text.x = element_text(angle = 45, vjust = 1, hjust = 1),
+           legend.position = "bottom", legend.title = element_blank(),
+           panel.background = element_rect(fill = "transparent", colour = NA),
+           plot.background = element_rect(fill = "transparent", colour = NA))
+  if (tis != "NM"){
+    p <- p +
+      guides(fill = "none")
+  }
+
+  return(p)
+})
+
+plot_list <- c(list(p_prop), tissue_plots, list(p_size))
+
+ggarrange(plotlist = plot_list, align = "h", legend = "bottom", ncol = 5,
+          common.legend = FALSE, widths = c(0.3, 0.18, 0.18, 0.18, 0.16))
+
+```
+
+
+```{r fig_s5i, message = FALSE, warning = FALSE, fig.width = 12, fig.height = 8}
+
+
+lin_df_list <- list("CD4" = cd4_data, "CD8" = cd8_data)
+plot_list <- lapply(names(lin_df_list), function(x){
+
+  div_df <- lin_df_list[[x]] %>%
+    dplyr::select(tissue, TRB_cdr3) %>%
+    dplyr::filter(TRB_cdr3 != "") %>%
+    `colnames<-`(c("tissue", "clone_id"))
+  div <- alphaDiversity(div_df, group = "tissue", nboot = 100, min_n = 100)
+
+  p <- ggplot(div@diversity, aes(x = q, y = d, group = tissue, color = tissue)) +
+    geom_line() +
+    # facet_wrap(~subj) +
+    # scale_color_manual(values = c("red", "blue")) +
+    ggtitle("Hill diversity index") + baseTheme() +
+    xlab("q") + ylab("d") +
+    ggtitle(x) +
+    theme_classic(base_size = 20) +
+    scale_color_manual(values = tissue_cols)
+    theme(legend.title = element_blank())
+  return(p)
+})
+
+ggarrange(plotlist = plot_list)
+
+```
+
+```{r fig_sj, message = FALSE, warning = FALSE, fig.height = 8, fig.width = 8}
+
+all_gsea_res <- read.csv("/projects/home/nealpsmith/projects/moon_juliana/data/tcr/all_gsea_res_expanded_true_by_tissue.csv")
+
+all_gsea_res %>%
+  dplyr::filter(pathway == "KEGG_CYTOKINE_CYTOKINE_RECEPTOR_INTERACTION")
+
+plot_pathways = c("HALLMARK_INTERFERON_ALPHA_RESPONSE", "HALLMARK_INTERFERON_GAMMA_RESPONSE",
+                  "KEGG_CYTOKINE_CYTOKINE_RECEPTOR_INTERACTION", "HALLMARK_TNFA_SIGNALING_VIA_NFKB",
+                  "KEGG_LEUKOCYTE_TRANSENDOTHELIAL_MIGRATION",
+                  "HALLMARK_IL2_STAT5_SIGNALING", "KEGG_CELL_ADHESION_MOLECULES_CAMS",
+                  "KEGG_T_CELL_RECEPTOR_SIGNALING_PATHWAY", "HALLMARK_APOPTOSIS",
+                  "KEGG_WNT_SIGNALING_PATHWAY", "HALLMARK_WNT_BETA_CATENIN_SIGNALING",
+                  "seumois_Th1", "seumois_IFN", "seumois_Th17", "scott_immunity_cd8_trm", "Swarnalekha_sci_imm_cd4_trm")
+
+
+order <- c("HALLMARK_INTERFERON_ALPHA_RESPONSE", "HALLMARK_INTERFERON_GAMMA_RESPONSE","seumois_IFN",
+           "KEGG_CYTOKINE_CYTOKINE_RECEPTOR_INTERACTION",
+           "seumois_Th1", "HALLMARK_TNFA_SIGNALING_VIA_NFKB",
+           "HALLMARK_IL2_STAT5_SIGNALING", "HALLMARK_APOPTOSIS",
+           "KEGG_CELL_ADHESION_MOLECULES_CAMS",
+           "KEGG_LEUKOCYTE_TRANSENDOTHELIAL_MIGRATION", "KEGG_T_CELL_RECEPTOR_SIGNALING_PATHWAY", "seumois_Th17",
+           "scott_immunity_cd8_trm", "Swarnalekha_sci_imm_cd4_trm",
+           "HALLMARK_WNT_BETA_CATENIN_SIGNALING", "KEGG_WNT_SIGNALING_PATHWAY")
+hmap_list <- NULL
+for (lin in c("cd4", "cd8")){
+  nes_mtx <- all_gsea_res %>%
+    dplyr::filter(pathway %in% plot_pathways, lineage == lin) %>%
+    dplyr::select(pathway, NES, tissue) %>%
+    reshape2::dcast(pathway~tissue, value.var = "NES") %>%
+    column_to_rownames("pathway") %>%
+    dplyr::select(NM, lung, Sp)
+  nes_mtx <- nes_mtx[order,]
+  pval_mtx <- all_gsea_res %>%
+    dplyr::filter(pathway %in% plot_pathways, lineage == lin) %>%
+    dplyr::select(pathway, padj, tissue) %>%
+    reshape2::dcast(pathway~tissue, value.var = "padj") %>%
+    column_to_rownames("pathway") %>%
+    dplyr::select(NM, lung, Sp)
+  pval_mtx <- pval_mtx[order,]
+
+
+  heatmap_col_fun = colorRamp2(c(min(nes_mtx), 0, max(nes_mtx)), c("#762A83", "white", "#1B7837"))
+  fdr_func <- function(j, i, x, y, width, height, fill){
+      if (pval_mtx[i,j] < 0.1 & nes_mtx[i,j] > 0){
+        grid.circle(x = x, y = y, r = unit(1.5, "mm"),
+                    gp = gpar(fill = 'grey', col = NA))
+      }
+    }
+  hmap <- Heatmap(nes_mtx, name = "NES", col = heatmap_col_fun,cell_fun = fdr_func,
+          cluster_rows = FALSE, cluster_columns = FALSE, column_title = lin,
+                  row_names_gp = gpar(fontsize = 8), row_names_max_width = unit(15, "cm"))
+  hmap_list <- hmap_list + hmap
+
+}
+
+draw(hmap_list)
+
+```
+
+
+```{r fig_s5k, message = FALSE, warning = FALSE, fig.height = 9, fig.width = 18}
+
+
+
+multi_gsea_plot <- function(ranks, fgsea_res, gene_sets, title = "", color_list = NULL){
+
+  # Perform the GSEA
+  # fgsea_res <- fgsea(gene_sets, stats = ranks, nperm = 10000)
+
+  # Plots
+  plot_df <- data.frame()
+  pathway_df <- data.frame()
+  annot <- c()
+  for (gset in names(gene_sets)){
+    nes <- round(fgsea_res$NES[fgsea_res$pathway == gset], 3)
+    pval <- round(fgsea_res$pval[fgsea_res$pathway == gset], 3)
+    n_genes <- fgsea_res$size[fgsea_res$pathway == gset]
+    annot <- c(annot, glue("{gset}\n NES : {nes}\n pval : {pval}"))
+
+    rnk <- rank(-ranks)
+    ord <- order(rnk)
+
+    statsAdj <- ranks[ord]
+    statsAdj <- sign(statsAdj) * (abs(statsAdj) ^ 1)
+    statsAdj <- statsAdj / max(abs(statsAdj))
+
+    pathway <- unname(as.vector(na.omit(match(gene_sets[[gset]], names(statsAdj)))))
+    pathway <- sort(pathway)
+    pathway_df <- rbind(pathway_df, data.frame(x = pathway, gs = gset))
+
+    gseaRes <- calcGseaStat(statsAdj, selectedStats = pathway,
+                              returnAllExtremes = TRUE)
+
+    bottoms <- gseaRes$bottoms
+    tops <- gseaRes$tops
+
+    n <- length(statsAdj)
+    xs <- as.vector(rbind(pathway - 1, pathway))
+    ys <- as.vector(rbind(bottoms, tops))
+    toPlot <- data.frame(x=c(0, xs, n + 1), y=c(0, ys, 0))
+    toPlot$gset <- gset
+    plot_df <- rbind(plot_df, toPlot)
+
+  }
+  # col_list <- c("red", "blue")
+  # names(col_list) <- names(gset_list)
+  p <-ggplot(plot_df, aes(x = x, y = y, group = gset, color = gset)) +
+      # geom_point(color="blue", size=0.1) +
+      geom_line() +
+      geom_hline(yintercept=0, colour="black") +
+      scale_y_continuous(expand = c(0.05,0.05)) +
+      xlab("Rank") + ylab("Enrichment score") +
+      # ggtitle(cl) +
+      theme_classic(base_size = 20)
+  if (is.null(color_list)){
+    color_list <- scales::hue_pal()(length(gene_sets))
+    names(color_list) <- names(gene_sets)
+  }
+  p <- p + scale_color_manual(values= color_list)
+
+  y = max(plot_df$y) + 0.2
+  for(an in annot){
+    p <- p + annotate("text", label = an, x = length(ranks) - 5000, y  =y, hjust = 0)
+    y <- y - 0.2
+  }
+  line_plots = list()
+  for (gset in unique(pathway_df$gs)){
+    p1 <- ggplot(pathway_df %>% dplyr::filter(gs == gset)) +
+      geom_segment(mapping=aes(x=x, y=-0.15,
+                               xend=x, yend=-0.25, color = gset),
+                   size=0.4) +
+      scale_color_manual(values= color_list[[gset]]) +
+      theme_classic(base_size = 20) +
+      theme(axis.text = element_blank(), axis.ticks = element_blank(), axis.title = element_blank(),
+            legend.text = element_blank(), legend.title = element_blank()) +
+      guides(color = guide_legend(override.aes = list(linetype = 0))) # Funky way to totally hide legend
+
+    line_plots <- c(line_plots, list(p1))
+  }
+  plot_list <- c(list(p), line_plots)
+  all_plots = ggarrange(plotlist = plot_list, ncol = 1, align = "hv", heights = c(1, rep(0.35, length(gene_sets))))
+  return(all_plots)
+}
+
+lung_vs_nm_res <- read.csv("/projects/home/nealpsmith/projects/moon_juliana/data/tcr/all_de_res_expanded_true_lung_vs_NM.csv")
+lung_vs_nm_gsea <- read.csv("/projects/home/nealpsmith/projects/moon_juliana/data/tcr/lung_vs_nm_trm_gsea_res_expanded_true.csv")
+
+## Trm gene set that we need to convert to human ##
+mouse_to_human <- read.csv("/projects/home/nealpsmith/data/useful/human_to_mouse_genes.csv")
+
+scott_immunity <- c("2900026A02Rik", "Cdh1", "Fgl2", "Xcl1", "Itgae", "Spsb1", "Chn2", "Styk1",
+                    "Lzts1", "Isg20", "Tjp1", "Osgin1", "Krt83", "Calca", "Irf4", "Rgs1", "Pde4a",
+                    "Rgs16", "Tnfsf11", "B4galnt4", "Csf1", "Ikzf2", "Igflr1", "Lyn", "Litaf",
+                    "B3galt5", "Ppp2r2c", "AA467197", "Zswim4", "Ier5l", "Rhoq", "Gzma", "Rgs2",
+                    "Pdcd1", "Tnfrsf9", "Bcl2a1d", "Isg15", "Smim3", "Itga1", "Tesc", "Cxcr6",
+                    "Icos", "Uhrf2", "Rbpj", "Il21r", "Cmtm7", "Itgav")
+Swarnalekha_sci_imm <- c("Tnfrsf4", "Crem", "Vps37b", "Cstb", "Nkg7", "Hspa1a", "Ccl5", "Areg", "H2afz", "Sub1",
+                         "Ctla2a", "Ramp3", "Fth1", "Tnfrsf18", "Mt1", "H3f3b", "Hif1a", "Mmd", "Fam07b",
+                         "Hilpda")
+
+scott_immunity_human <- mouse_to_human %>%
+  dplyr::filter(MGI.symbol %in% scott_immunity) %>% .$HGNC.symbol
+Swarnalekha_sci_imm_human <-  mouse_to_human %>%
+  dplyr::filter(MGI.symbol %in% Swarnalekha_sci_imm) %>% .$HGNC.symbol
+trm_genes_sets <- list("cd8_Trm" = scott_immunity_human,
+                       "cd4_Trm" = Swarnalekha_sci_imm_human)
+
+gset_colors <- c("blue", "blue")
+names(gset_colors) <- names(trm_genes_sets)
+gsea_plot_list <- list()
+for (lin in c("cd4", "cd8")){
+  res <- lung_vs_nm_res %>%
+      dplyr::filter(lineage == lin) %>%
+      dplyr::select(gene, stat) %>%
+      arrange(desc(stat)) %>%
+      `colnames<-`(c("MGI.symbol", "stat")) %>%
+      dplyr::left_join(mouse_to_human, by = "MGI.symbol") %>%
+      dplyr::select(HGNC.symbol, stat) %>%
+      na.omit() %>% deframe(.)
+
+  p <- multi_gsea_plot(gene_sets = trm_genes_sets[glue("{lin}_Trm")],
+                  fgsea_res = lung_vs_nm_gsea %>% dplyr::filter(lineage == lin),
+                  ranks = res, color_list = gset_colors,
+                  title = glue("{lin} lung vs NM"))
+  gsea_plot_list <- c(gsea_plot_list, list(p))
+  # ggsave(glue("/projects/home/nealpsmith/projects/moon_juliana/figures/tcr/{lin}/{lin}_lung_vs_NM_trm_gsea.pdf"),
+  #        width = 10, height = 7, useDingbats = FALSE)
+
+}
+
+ggarrange(plotlist= gsea_plot_list)
+
+```
+
+
+```{r fig_s5l, message = FALSE, warning = FALSE, fig.width = 12, fig.height = 12}
+
+### DESeq2 on pseudobulk by clone ###
+dset_list <- list("cd4" = list("meta" = "/projects/home/nealpsmith/projects/moon_juliana/data/cd4_pseudobulk_by_expanded_tcr_clone_and_tissue_meta.csv",
+                               "mtx" = "/projects/home/nealpsmith/projects/moon_juliana/data/cd4_pseudobulk_by_expanded_tcr_clone_and_tissue_mtx.csv",
+                               "perc" = "/projects/home/nealpsmith/projects/moon_juliana/data/cd4_perc_by_tissue_expanded_clones.csv"),
+                  "cd8" = list("meta" = "/projects/home/nealpsmith/projects/moon_juliana/data/cd8_pseudobulk_by_expanded_tcr_clone_and_tissue_meta.csv",
+                               "mtx" = "/projects/home/nealpsmith/projects/moon_juliana/data/cd8_pseudobulk_by_expanded_tcr_clone_and_tissue_mtx.csv",
+                               "perc" = "/projects/home/nealpsmith/projects/moon_juliana/data/cd8_perc_by_tissue_expanded_clones.csv"))
+
+full_meta <- data.frame()
+full_mtx <- data.frame()
+
+for (lin in c("cd4", "cd8")){
+  print(lin)
+  meta <- read.csv(dset_list[[lin]]$meta,
+                 row.names = 1) %>%
+    dplyr::select(n_cells, TRB_cdr3, tissue) %>%
+    mutate("lineage" = lin)
+  mtx <- read.csv(dset_list[[lin]]$mtx,
+                row.names = 1)
+
+  full_meta <- rbind(full_meta, meta)
+
+  if (lin == "cd4"){
+    full_mtx <- mtx
+  } else {
+    full_mtx <- full_mtx %>% rownames_to_column() %>%
+      dplyr::left_join(mtx %>% rownames_to_column()) %>%
+      column_to_rownames()
+  }
+
+}
+full_mtx <- full_mtx %>%
+  na.omit()
+
+
+norm_mtx_full <- apply(full_mtx, 2, function(c){
+  n_total <- sum(c)
+  per_100k <- (c * 1000000) / n_total
+  return(per_100k)
+})
+norm_mtx_full <- log1p(norm_mtx_full)
+
+trm_genes <- c("Itgae", "Cd69", "Cxcr6", "Itga1", "Rgs1", "Zfp683", "P2rx7", "Bhlhe40")
+
+plot_df <- norm_mtx_full[trm_genes,] %>% t() %>% as.data.frame() %>%
+  rownames_to_column() %>%
+  reshape2::melt(id.vars = "rowname") %>%
+  dplyr::left_join(full_meta %>% rownames_to_column(), by = "rowname")
+
+tissue_colors <- list("NM" = '#646197', "Sp" = '#d56328', "lung" = '#019d75')
+
+ggplot(plot_df, aes(x = value, y = lineage, fill = tissue)) +
+  geom_boxplot(alpha = 0.8) +
+  geom_point(pch = 21, position = position_jitterdodge(jitter.width = 0.1)) +
+  scale_fill_manual(values = tissue_colors) +
+  facet_wrap(~variable, scales = "free_x") +
+  xlab(glue("logCPM")) +
+  theme_classic(base_size = 20)
 
 ```
